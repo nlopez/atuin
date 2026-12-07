@@ -1,0 +1,73 @@
+# Builds this fork's release binaries on GitHub-hosted runners, for the
+# targets the dotfiles install (.chezmoiexternal.toml.tmpl in nlopez/dotfiles).
+# Upstream's release.yml needs Depot runners, so this fork doesn't run it.
+#
+# Push a tag such as v18.26.0-nlopez.1 to publish a release whose assets are
+# named like upstream's: atuin-<target>.tar.gz, holding atuin-<target>/atuin.
+name: fork-release
+
+on:
+  push:
+    tags: ["v*-nlopez.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      # The ai-harness feature builds atuin's agent plugin with pnpm, as in
+      # .github/build-setup.yml.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install --global pnpm@12.6.0
+      # rust-toolchain.toml picks the toolchain; rustup installs it on first use.
+      # The env gives the release profile the settings of Cargo.toml's dist one.
+      - name: Build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+        run: cargo build --locked --release -p atuin --target ${{ matrix.target }} --features vendored-tls,ai-harness
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          dir="atuin-$TARGET"
+          mkdir "$dir"
+          cp "target/$TARGET/release/atuin" CHANGELOG.md LICENSE README.md "$dir/"
+          "$dir/atuin" --version
+          tar -czf "$dir.tar.gz" "$dir"
+          shasum -a 256 "$dir.tar.gz" > "$dir.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: atuin-${{ matrix.target }}
+          path: atuin-${{ matrix.target }}.tar.gz*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "Built from $TAG by fork-release.yml." atuin-*.tar.gz*
