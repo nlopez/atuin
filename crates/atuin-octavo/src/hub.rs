@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use atuin_client::lua_config::OrgSlug;
 use atuin_client::settings::{DEFAULT_HUB_URL, DEFAULT_SYNC_URL, Settings, SyncAuth};
-use hyper_tls::HttpsConnector;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
@@ -30,7 +30,7 @@ pub enum ConnectError {
         source: tonic::transport::Error,
     },
     #[error("failed to set up TLS")]
-    Tls(#[source] native_tls::Error),
+    Tls(#[source] rustls::Error),
 }
 
 #[derive(Debug, Error)]
@@ -419,11 +419,12 @@ fn connect(address: &Url, connect_timeout: Duration) -> Result<Channel, ConnectE
 fn connector() -> Result<HttpsConnector<HttpConnector>, ConnectError> {
     let mut http = HttpConnector::new();
     http.enforce_http(false);
-    let tls = native_tls::TlsConnector::builder()
-        .request_alpns(&["h2"])
-        .build()
-        .map_err(ConnectError::Tls)?;
-    Ok(HttpsConnector::from((http, tls.into())))
+    Ok(HttpsConnectorBuilder::new()
+        .try_with_platform_verifier()
+        .map_err(ConnectError::Tls)?
+        .https_or_http()
+        .enable_http2()
+        .wrap_connector(http))
 }
 
 #[cfg(test)]
